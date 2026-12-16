@@ -15,13 +15,15 @@ Run after create_factors.py.
 """
 
 import argparse
-import csv
 import math
 import sqlite3
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+
+from pipeline import references
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -29,12 +31,6 @@ from config import (
     FACTORS_DB,
     MODELS_DB,
     UNIVERSE_DB,
-)
-from config import (
-    FACTORS_REF as FACTORS_CSV,
-)
-from config import (
-    MODELS_REF as MODELS_CSV,
 )
 from pipeline.security_storage import (
     atomic_write,
@@ -64,50 +60,50 @@ log = get_logger("create_models")
 
 
 def load_factor_directions() -> dict:
-    """Returns {factor_id: direction (1 or -1)} from factors_reference.csv."""
-    df = pd.read_csv(FACTORS_CSV)
+    """Returns {factor_id: direction (1 or -1)} from the factors reference."""
+    df = references.read("factors")
     return dict(zip(df["factor_id"], df["direction"].astype(int)))
 
 
-def load_models_reference() -> dict:
+def load_models_reference(as_of: str | None = None) -> dict:
     """
     Returns {model_name: {model_id, is_composite,
                           weights:  {factor_id: weight},
                           sectors:  {factor_id: frozenset|None}}}.
 
     `sectors[factor_id]` is the optional `sector_type` override from
-    models_reference.csv: a pipe-separated set of company sector_types the factor
+    the models reference: a pipe-separated set of company sector_types the factor
     applies to within this model (e.g. earnings yield = general|financial, FFO
     yield = reit). None means no override — fall back to the factor's own
-    sector gating from factors_reference.csv.
+    sector gating from the factors reference.
     """
     models: dict = {}
     external_ids: set = set()
-    with open(MODELS_CSV) as f:
-        for row in csv.DictReader(f):
-            name = row["Model"]
-            model_id = row["ModelID"]
-            factor_id = row["Factors"]
-            # Externally-computed models (e.g. FMOM001, built in create_barra from
-            # risk.db) carry the EXTERNAL sentinel — never build them here.
-            if factor_id == "EXTERNAL":
-                external_ids.add(model_id)
-                continue
-            weight = float(row["Weights"])
-            is_composite = bool(int(row["IsComposite"]))
-            override_raw = (row.get("sector_type") or "").strip()
-            override = (
-                frozenset(s.strip() for s in override_raw.split("|")) if override_raw else None
-            )
-            if name not in models:
-                models[name] = {
-                    "model_id": model_id,
-                    "is_composite": is_composite,
-                    "weights": {},
-                    "sectors": {},
-                }
-            models[name]["weights"][factor_id] = weight
-            models[name]["sectors"][factor_id] = override
+    for row in references.read("models", as_of=as_of).fillna("").to_dict("records"):
+        name = row["Model"]
+        model_id = row["ModelID"]
+        factor_id = row["Factors"]
+        # Externally-computed models (e.g. FMOM001, built in create_barra from
+        # risk.db) carry the EXTERNAL sentinel — never build them here.
+        if factor_id == "EXTERNAL":
+            external_ids.add(model_id)
+            continue
+        weight = float(row["Weights"])
+        is_composite = bool(int(row["IsComposite"]))
+        override_raw = str(row["sector_type"]).strip()
+        override = frozenset(s.strip() for s in override_raw.split("|")) if override_raw else None
+        if name not in models:
+            models[name] = {
+                "model_id": model_id,
+                "is_composite": is_composite,
+                "weights": {},
+                "sectors": {},
+                "neutralise_against": tuple(
+                    t for t in str(row.get("neutralise_against", "")).split("|") if t.strip()
+                ),
+            }
+        models[name]["weights"][factor_id] = weight
+        models[name]["sectors"][factor_id] = override
     # Strip EXTERNAL-sourced legs (e.g. FMOM001) from any composite: they are
     # finalised in create_barra AFTER the Barra factor returns they depend on exist.
     # create_models builds only a provisional FM-less composite, which create_barra
@@ -120,8 +116,8 @@ def load_models_reference() -> dict:
 
 
 def load_factor_sector_types() -> dict:
-    """{factor_id: factor-layer sector_type} from factors_reference.csv (default 'all')."""
-    df = pd.read_csv(FACTORS_CSV)
+    """{factor_id: factor-layer sector_type} from the factors reference (default 'all')."""
+    df = references.read("factors")
     return dict(zip(df["factor_id"], df["sector_type"].fillna("all")))
 
 
@@ -281,6 +277,75 @@ def compute_base_models(
     return len(rows)
 
 
+# Neutralisation needs enough names for a stable cross-sectional fit.
+MIN_NEUTRALISE_NAMES = 30
+
+
+def neutralise_scores(source: pd.Series, targets: pd.DataFrame) -> pd.Series | None:
+    """Residual of ``source`` on ``targets`` (equal-weighted OLS with intercept), rescaled to
+    the source's own cross-sectional mean and std so blend weights keep their meaning.
+
+    The fit uses names with every value present. A name missing a target takes that target's
+    fit-sample mean (only the intercept applies); names missing the source stay missing.
+    Returns None when the fit is unusable (too few names, rank-deficient, or nothing left of
+    the source on the fit sample).
+    """
+    source = source.dropna()
+    targets = targets.reindex(source.index)
+    complete = targets.notna().all(axis=1)
+    if complete.sum() < MIN_NEUTRALISE_NAMES:
+        return None
+    fit_x = targets[complete].to_numpy(float)
+    design = np.column_stack([np.ones(len(fit_x)), fit_x])
+    fit_y = source[complete].to_numpy(float)
+    beta, _, rank, _ = np.linalg.lstsq(design, fit_y, rcond=None)
+    if rank < design.shape[1] or (fit_y - design @ beta).std() < 1e-9:
+        return None
+    filled = targets.fillna(targets[complete].mean()).to_numpy(float)
+    residual = source.to_numpy(float) - np.column_stack([np.ones(len(filled)), filled]) @ beta
+    scaled = (residual - residual.mean()) / residual.std() * source.std(ddof=0) + source.mean()
+    return pd.Series(scaled, index=source.index)
+
+
+def neutralise_base_models(conn: sqlite3.Connection, base_models: dict, dates: list[str]) -> None:
+    """Replace each tagged base model's scores with its residual on its target models.
+
+    Runs after base models and before the alpha blend, inside the caller's transaction, so
+    alpha, z-scores and Barra all see the neutral score (e.g. Short Interest net of Size and
+    Liquidity). Targets are raw base-model scores, which the validator keeps un-neutralised.
+    """
+    tagged = {m["model_id"]: m["neutralise_against"] for m in base_models.values()}
+    tagged = {mid: targets for mid, targets in tagged.items() if targets}
+    if not tagged:
+        return
+    ids = sorted(set(tagged) | {t for targets in tagged.values() for t in targets})
+    marks = ",".join("?" * len(ids))
+    for day in dates:
+        wide = pd.read_sql_query(
+            f"SELECT sid, model_id, model_value FROM models WHERE data_date = ? "
+            f"AND model_id IN ({marks})",
+            conn,
+            params=[day, *ids],
+        ).pivot(index="sid", columns="model_id", values="model_value")
+        for model_id, targets in tagged.items():
+            if model_id not in wide or not set(targets) <= set(wide.columns):
+                log.warning(
+                    "%s %s: neutralisation skipped (model or target missing)", day, model_id
+                )
+                continue
+            scores = neutralise_scores(wide[model_id], wide[list(targets)])
+            if scores is None:
+                log.warning("%s %s: neutralisation fit unusable, raw scores kept", day, model_id)
+                continue
+            missing = int(wide.loc[scores.index, list(targets)].isna().any(axis=1).sum())
+            if missing:
+                log.info("%s %s: %d name(s) missing a target, mean used", day, model_id, missing)
+            conn.executemany(
+                "UPDATE models SET model_value = ? WHERE data_date = ? AND model_id = ? AND sid = ?",
+                [(float(v), day, model_id, int(sid)) for sid, v in scores.items()],
+            )
+
+
 def compute_alpha_models(
     conn: sqlite3.Connection,
     alpha_models: dict,
@@ -375,6 +440,7 @@ def main() -> None:
         "--clean", action="store_true", help="Drop and rebuild the models table before running"
     )
     args = parser.parse_args()
+    references.pin_run()
 
     models = load_models_reference()
     base_models = get_base_models(models)
@@ -393,6 +459,8 @@ def main() -> None:
     log.info("Loaded z-scores for %d date(s): %s", len(dates), dates)
     for day in dates:
         _validate_sector_types(day, factors_data[day], security_sector_types[day])
+    weight_sets = references.ReferenceStore().resolve_weight_sets(dates)
+    log.info("Weight sets by date: %s", weight_sets)
 
     with get_db(MODELS_DB) as conn:
         setup_models_db(conn, clean=args.clean)
@@ -401,23 +469,23 @@ def main() -> None:
             conn.execute(f"DELETE FROM models WHERE data_date IN ({placeholders})", dates)
             log.info("Cleared existing model rows for %d date(s)", len(dates))
 
-        log.info("=== Stage 1: Base models from factor z-scores ===")
-        n1 = compute_base_models(
-            conn,
-            base_models,
-            factors_data,
-            factor_directions,
-            factor_sector_types,
-            security_sector_types,
-        )
-        log.info("  %s base model records written", f"{n1:,}")
-
-        if alpha_models:
-            log.info("=== Stage 2: Alpha models from base model scores ===")
-            n2 = compute_alpha_models(conn, alpha_models, factors_data)
-            log.info("  %s alpha model records written", f"{n2:,}")
-        else:
-            n2 = 0
+        n1 = n2 = 0
+        for weight_set in sorted(set(weight_sets.values())):
+            group = {d: factors_data[d] for d in dates if weight_sets[d] == weight_set}
+            group_models = load_models_reference(as_of=min(group))
+            log.info("=== Weight set %d: %d date(s) ===", weight_set, len(group))
+            n1 += compute_base_models(
+                conn,
+                get_base_models(group_models),
+                group,
+                factor_directions,
+                factor_sector_types,
+                security_sector_types,
+            )
+            neutralise_base_models(conn, get_base_models(group_models), sorted(group))
+            n2 += compute_alpha_models(conn, get_alpha_models(group_models), group)
+        log.info("  %s base and %s alpha model records written", f"{n1:,}", f"{n2:,}")
+        references.record_provenance(conn, "models", weight_sets)
 
         log.info("Computing cross-sectional z-scores for model scores ...")
         compute_model_zscores(conn)  # commits inside here

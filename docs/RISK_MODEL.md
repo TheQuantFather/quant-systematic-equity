@@ -48,39 +48,47 @@ factor covariance plus one number per stock. Far more stable, and **interpretabl
 — you can decompose any portfolio's risk into "how much is sector bets vs style
 bets vs stock-picking."
 
-### The factors (K = 24)
+### The factor layout
 
-The factor set is `[ market | sectors | beta | style/alpha models ]`:
+The factor set is `[ market | sectors | beta | style/alpha models ]`.
+Sectors can be the in-house industry groups or vendor GICS sectors, so K = 2 + sectors +
+tagged models: currently 1 + 25 + 1 + 11 = 38. Changing the layout means rebuilding the whole
+history; snapshots with different layouts are never mixed.
 
 | Block | Count | What |
 |-------|-------|------|
 | **Market** | 1 | A column of 1s — captures the whole-universe move so sectors become *deviations* from market |
-| **Sectors** | 11 | The 11 GICS sectors as 0/1 dummies |
+| **Sectors** | one per group | In-house industry-group or GICS-sector 0/1 dummies |
 | **Beta** | 1 | Rolling **60-day** market beta of each stock |
-| **Style/alpha models** | 11 | Profitability, Balance-Sheet Quality, Value, Growth, Momentum, Size, Low Vol, Liquidity, LT Reversal, ST Reversal, Short Interest |
+| **Style/alpha models** | one per tagged model | Base alpha models tagged `barra_risk_factor`, e.g. Profitability, Value, Momentum, Size, Liquidity, Short Interest |
 
-The 11 style factors are exactly the base alpha models from `models.db` — their
+The style factors are exactly the base alpha models from `models.db` — their
 cross-sectional z-scores *are* the Barra exposures. This is deliberate: the risk
 model speaks the same language as the alpha model, so the optimizer can reason
 about return and risk on the same axes.
 
 The factor list, order, and orthogonalisation rules are **not hardcoded** — they're
-read from `models_reference.csv` (the `barra_risk_factor` / `barra_order` columns)
-via `get_barra_layout()`, the single source of truth.
+read from versioned reference data through one function, the single source of truth.
 
 ### A few important design choices
 
 - **Orthogonalisation:** some factors are residualised against others so they
-  measure something *distinct*. Liquidity is made ⊥ Size (otherwise it's just size
-  in disguise); Short Interest is made ⊥ Liquidity. Done per snapshot, then
-  re-standardised.
-- **Market + sectors are collinear** (the 11 sector dummies sum to the market
+  measure something *distinct*. In Barra, Liquidity is made ⊥
+  Size (otherwise it's just size in disguise), per snapshot, then re-standardised.
+  Short Interest is neutralised earlier, when models are built:
+  days-to-cover divides by trading volume, so its raw score partly restates Size and
+  Liquidity. The residual on both is rescaled to the model's own mean and spread, so
+  alpha, z-scores and Barra all use the same neutral score.
+- **Market + sectors are collinear** (the industry/sector dummies sum to the market
   column). We resolve this with a **cap-weighted sum-to-zero constraint** on the
   sectors: the big market move lands in the market factor, and each sector factor
   becomes a pure "this sector vs the market" tilt.
 - **Cap weighting (√mktcap):** the daily regressions are weighted by the square
   root of market cap — large, liquid names anchor the factor estimates. This is the
-  canonical Barra USE4 convention.
+  canonical Barra USE4 convention. Market cap (LMC) is the issuer's total on each of
+  its listed share classes; its √cap weight and its share of the sector cap constraint
+  are split evenly across the issuer's SIDs in the day's regression,
+  so GOOG/GOOGL-style issuers count once. Size and yields keep the issuer cap per SID.
 
 ---
 
@@ -97,7 +105,7 @@ constraint = sectors sum to zero). The outputs:
 - **`f`** — that day's factor returns (stored permanently),
 - **`ε`** — the leftover stock-specific return (its variance becomes Δ).
 
-Daily stock returns are clipped at **±50%** before Barra estimation. This is a
+Daily stock returns are clipped at ±`BARRA_RETURN_CLIP` before Barra estimation. This is a
 risk-estimation guardrail: raw return data can contain split, delisting, or
 stale-price artifacts, and one bad print should not reset factor covariance, beta,
 VRA, or idiosyncratic variance.
@@ -111,18 +119,18 @@ Variances and correlations change at different speeds, so they get different mem
 
 | Piece | Half-life (lookback) | Extras | Why |
 |-------|---------------------|--------|-----|
-| **Variances** (diagonal) | **90 days** (EWMA) | + Newey-West, 5 lags | Vol regimes change fast; react quickly. NW corrects daily autocorrelation. |
-| **Correlations** (off-diagonal) | **240 days** (EWMA) | none | Correlations are more stable; a short window would make them whip around in a vol spike. |
+| **Variances** (diagonal) | `HL_FACTOR_VAR` (EWMA) | + Newey-West, `NW_LAGS` lags | Vol regimes change fast; react quickly. NW corrects daily autocorrelation. |
+| **Correlations** (off-diagonal) | `HL_FACTOR_CORR` (EWMA), longer than variances | none | Correlations are more stable; a short window would make them whip around in a vol spike. |
 
-(EWMA = exponentially-weighted, so recent days matter more. "Half-life 90d" means a
-day 90 days ago carries half the weight of today.) The two are reassembled into one
+(EWMA = exponentially-weighted, so recent days matter more. A half-life of h days means a
+day h days ago carries half the weight of today.) The two are reassembled into one
 matrix and then **spectral-floored** (tiny/negative eigenvalues bumped up) to keep
 it a valid, positive-definite covariance. Finally annualised (× 252).
 
 ### Idiosyncratic variance `Δ` — per stock
 
-Each stock's own risk = EWMA of its squared residuals (**60-day** half-life),
-annualised, then **Bayesian-shrunk 10%** toward the cross-sectional average (so a
+Each stock's own risk = EWMA of its squared residuals (half-life `HL_IDIO`),
+annualised, then **Bayesian-shrunk** by `SHRINK_IDIO` toward the cross-sectional average (so a
 stock with little data doesn't get a wild estimate).
 
 Names with market data but no fundamental constituents are still carried through
@@ -134,8 +142,8 @@ newly covered name has factor exposure but no residual history yet, Barra stores
 the snapshot median `Delta` for that name until residuals accumulate.
 
 At optimizer load time, Barra requires factor-exposure coverage for every
-investable name after share-class aliases are applied. If any name would otherwise
-enter with zero market/sector/style exposure, optimization is aborted. If a name
+investable name after SID identity and reviewed corporate actions are resolved.
+If any name would otherwise enter with zero market/sector/style exposure, optimization is aborted. If a name
 has factor exposures but is missing idiosyncratic variance, the loader uses the
 snapshot median `Δ` rather than a hardcoded low-risk default.
 
@@ -149,7 +157,7 @@ data filters in. When markets calm down, it over-predicts.
 
 **The fix:** VRA is a fast correction that asks *"lately, have realised moves been
 bigger or smaller than the model predicted?"* and scales the model up or down to
-match. We compute **two** scalars over the last **60 days**:
+match. We compute **two** scalars over the last `VRA_WINDOW` trading days:
 
 - **B²_factor** — were the *factors* more volatile than `F` predicted? → scales `F`.
 - **B²_specific** — were the *stock-specific* moves bigger than `Δ` predicted? → scales `Δ`.
@@ -158,22 +166,25 @@ Each is a "bias statistic": the average of squared standardised moves
 (`(actual / predicted)²`). A value of **1.0 means the model was spot-on**; >1 means
 it under-predicted risk (scale up), <1 means over-predicted (scale down).
 
-Both are **clipped to [0.5, 2.0]** so the adjustment can never more-than-double or
-more-than-halve the model. In normal conditions they sit around **0.8–1.2** — if
-they're pinned at a clip, something's off and it's worth investigating.
+Both are **clipped to [`VRA_MIN`, `VRA_MAX`]** so the adjustment stays bounded. In normal conditions they sit around **0.8–1.2** — if
+they're pinned at a clip, something's off (a regime break or sparse factor coverage at that
+snapshot) and it's worth investigating.
 
 ---
 
 ## 5. Lookback summary (one place)
 
-| Quantity | Lookback / half-life |
-|----------|---------------------|
-| Return clip | ±50% |
-| Market beta | 60-day rolling |
-| Factor variances | 90-day half-life (+ NW 5 lags) |
-| Factor correlations | 240-day half-life |
-| Idiosyncratic variance | 60-day half-life (+ 10% shrink) |
-| VRA window | 60 days |
+Values are named constants in the private configuration.
+
+| Quantity | Setting |
+|----------|---------|
+| Return clip | `BARRA_RETURN_CLIP` |
+| Market beta | 60-day rolling (`beta_60d`) |
+| Factor variances | `HL_FACTOR_VAR` half-life (+ `NW_LAGS` Newey-West lags) |
+| Factor correlations | `HL_FACTOR_CORR` half-life |
+| Idiosyncratic variance | `HL_IDIO` half-life (+ `SHRINK_IDIO` shrink) |
+| VRA window and clip | `VRA_WINDOW`; [`VRA_MIN`, `VRA_MAX`] |
+| Eigenvalue floor | `EIGENFLOOR` |
 
 ---
 
@@ -183,7 +194,8 @@ A backtest is worthless if it secretly uses tomorrow's information. Two guards:
 
 1. **Universe membership is point-in-time.** Each day's regression includes only
    the stocks that were *actually in the Russell 1000 / S&P 500 on that day*, read
-   from `universe_snapshots` (N-PORT-backed holdings). Using today's index would
+   from `universe_snapshots` (historical N-PORT and archived iShares formations).
+   Using today's index would
    bake in survivorship bias (losers already removed) and inclusion bias (winners
    added retroactively). The market-beta proxy uses this PIT universe too.
 
@@ -194,28 +206,11 @@ A backtest is worthless if it secretly uses tomorrow's information. Two guards:
 
 ---
 
-## 7. Databases & tables
-
-Everything lives in **`risk.db`**.
-
-| Table | Keyed by | Holds |
-|-------|----------|-------|
-| `factor_returns` | `(trade_date, factor_id)` | Daily factor returns — every trading day |
-| `factor_covariance` | `snapshot_date` | The `K×K` factor covariance `F` (blob) |
-| `idiosyncratic_vars` | `(snapshot_date, security_id)` | Per-stock specific variance `Δ` |
-| `factor_exposures` | `(snapshot_date, security_id, factor_id)` | The exposure matrix `X` |
-
-Inputs come from `returns.db` (daily returns), `models.db` (the style-factor
-z-scores = exposures), `factors.db` (raw market cap for the √mktcap weights), and
-`universe.db` (PIT membership + GICS sectors).
-
----
-
-## 8. How it fits the overall process
+## 7. How it fits the overall process
 
 ```
 constituents.db ─▶ factors.db ─▶ models.db ─┐
-   (fundamentals)   (30+ factors) (11 models)│
+   (fundamentals)   (factors)     (models)   │
                                              ├─▶  risk.db  ─▶  optimizer  ─▶  portfolio
 returns.db ──────────────────────────────────┘   (Barra)       (CVXPY)
    (daily prices/returns)
@@ -231,18 +226,27 @@ create_factors  →  create_models  →  create_barra
 `create_barra` builds the factor model and must run *after* factors and models,
 because Barra exposures **are** the model z-scores.
 
-Check snapshot coverage and Barra quality in the dashboard's **Data Quality**
-page. The old `.scratch/barra_coverage_audit.py` queried the pre-SID schema and
-has been retired into the local work archive. For current read-only SID/schema
-acceptance checks, run:
-
-```bash
-python -m scripts.security_verify --directory data --report <new-report.json>
-```
-
 In the optimizer the Barra model plugs in as a stacked matrix built from the
-Cholesky factor of `F`: `L_barra = [ chol(F)ᵀ·Xᵀ ; √Δ ]`. The optimizer uses
+Cholesky factor of `F`: `L_barra = vstack([L_F.T @ X.T, diag(√δ)]).T`. The optimizer uses
 `‖Lᵀw‖²` for portfolio variance, active-risk limits, and vol targets.
+
+---
+
+## 8. Performance attribution
+
+The same factor model explains results after the fact. Two views, never added together
+because sector effects appear in both:
+
+- **Factor attribution:** each day, active exposure × factor return gives every factor's
+  contribution; what is left is stock-specific. Blocks are market, sector and style.
+- **Brinson-Fachler by sector:** allocation (over- or underweighting a group), selection
+  (picks within it) and the interaction between them.
+
+Daily effects are linked with **Carino** scaling, so they add up exactly to the compounded
+active return. Every report shows the full reconciliation: effects, trading costs, the gap
+between the rebuilt and official benchmark, and anything unexplained. The
+[Core Active backtest](https://thequantfather.github.io/quant-systematic-equity/reports/core_active_backtest.html)
+shows both views.
 
 ---
 
@@ -250,10 +254,10 @@ Cholesky factor of `F`: `L_barra = [ chol(F)ᵀ·Xᵀ ; √Δ ]`. The optimizer 
 
 - **Barra = `XFXᵀ + Δ`** — common factor risk + stock-specific risk. Far more stable
   and interpretable than 1000×1000 raw correlations.
-- **Risk and alpha share factors** — the 11 style factors in Barra *are* the alpha
+- **Risk and alpha share factors** — the style factors in Barra *are* the alpha
   models, so risk and return live on the same axes.
-- **Different half-lives for different things** — fast (90d) for variances, slow
-  (240d) for correlations, because they move at different speeds.
+- **Different half-lives for different things** — fast for variances, slow
+  for correlations, because they move at different speeds.
 - **VRA** keeps the model honest in fast-moving markets by scaling to recently
   realised volatility, clipped so it can't overreact.
 - **Strict point-in-time** everywhere — PIT index membership and earlier-only data —
