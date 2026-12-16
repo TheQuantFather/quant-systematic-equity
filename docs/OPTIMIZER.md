@@ -6,7 +6,7 @@ The risk inputs are described in [RISK_MODEL.md](RISK_MODEL.md).
 
 [`optimize_portfolio.py`](../optimize_portfolio.py) in this repo is an earlier snapshot. It covers
 the objectives and constraints below; the selection cones (§3) and the minimum trade size (§4) were
-added later in the private version.
+added later in the private version, as was the minimise-turnover objective (§6).
 
 ---
 
@@ -129,8 +129,10 @@ minimum trade would hold a different set, it is missed. That trade-off is accept
 2. **Validate.** Check the exact final weights against every original rule.
 3. **Accept or fail.** A failed run keeps the old target. No rule is ever relaxed to get an answer.
 
-Backtests solve the same problem with looser acceptance. If a month is infeasible, the turnover
-limit may rise in fixed steps up to a cap; risk limits never move.
+Backtests share the alpha, risk and active-weight rules but simplify the rest. The minimum trade size
+is left out of the solve, and a solver without yes/no switches (such as CLARABEL, used for the Core
+Active page) also drops the limits on the number and minimum size of holdings. If a month is
+infeasible, the turnover limit may rise in fixed steps up to a cap; risk limits never move.
 
 ---
 

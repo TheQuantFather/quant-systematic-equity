@@ -198,6 +198,8 @@ A backtest is worthless if it secretly uses tomorrow's information. Two guards:
    Using today's index would
    bake in survivorship bias (losers already removed) and inclusion bias (winners
    added retroactively). The market-beta proxy uses this PIT universe too.
+   For dates before the first membership snapshot the code falls back to that
+   first one, a mild look-ahead that it logs.
 
 2. **Snapshots use only strictly-earlier data.** When building the risk model *as
    of* a date, every input must come from **before** that date (`< snap_ts`) — the
@@ -260,5 +262,5 @@ shows both views.
   for correlations, because they move at different speeds.
 - **VRA** keeps the model honest in fast-moving markets by scaling to recently
   realised volatility, clipped so it can't overreact.
-- **Strict point-in-time** everywhere — PIT index membership and earlier-only data —
-  so backtests don't cheat.
+- **Point-in-time by design** — PIT index membership (from the first snapshot on) and
+  earlier-only data — so backtests don't cheat.
