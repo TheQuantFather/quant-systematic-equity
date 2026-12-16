@@ -13,7 +13,7 @@ The work lives in a private repository (~119k lines of Python, 2,300+ tests). Th
 | | |
 |---|---|
 | **[Core Active — strategy backtest](https://thequantfather.github.io/quant-systematic-equity/reports/core_active_backtest.html)** | A benchmark-relative US large-cap strategy: 3% tracking-error limit and ±2pp stock, sector and industry bands against a capped Russell 1000. Monthly walk-forward on point-in-time data since October 2021, with factor and sector attribution, a risk-forecast check, cost and bootstrap tests, and a plain statement of what the numbers can't tell you. |
-| **[Research dashboard — screenshots](https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html)** | Five views from the private Streamlit app: company returns and financials, risk-model correlations, market leadership and data health. |
+| **[Research dashboard — screenshots](https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html)** | Five views from the private Streamlit app: company returns and financials, optimiser sector bets, market leadership and data health. |
 | **[AI Industrials — thematic research](https://thequantfather.github.io/quant-systematic-equity/reports/ai_industrials_theme.html)** *(May 2026)* | An example of **AI-assisted research on top of the platform.** A Claude Code workflow queries the platform's point-in-time signals, risk exposures and fundamentals for a basket, then adds a sourced bull/bear narrative. |
 
 ---
@@ -211,7 +211,7 @@ A Streamlit dashboard sits on top of the databases:
 
 Every panel is built to answer one question about data health, research or portfolio state.
 
-<a href="https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html"><img src="assets/dashboard/company-returns.png" width="49%" alt="Company returns against industry, sub-industry and index"></a> <a href="https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html"><img src="assets/dashboard/stock-correlations.png" width="49%" alt="Risk-model correlation heatmap for 50 stocks"></a>
+<a href="https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html"><img src="assets/dashboard/company-returns.png" width="49%" alt="Company returns against industry, sub-industry and index"></a> <a href="https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html"><img src="assets/dashboard/portfolio-optimiser.png" width="49%" alt="Optimiser sector bets against the benchmark, inside a 2% band"></a>
 
 [More screenshots](https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html)
 
