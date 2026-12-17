@@ -1,0 +1,64 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><title>Research dashboard — screenshots</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Screenshots of the Streamlit dashboard behind a systematic US equity process.">
+<style>
+:root { color-scheme: light; --ink:#14213d; --muted:#5f6b7a; --line:#e3e7ec; --bg:#f6f7f9;
+  --card:#fff; --accent:#257de0; --neg:#c22f30; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.6 Inter,-apple-system,
+  "Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; -webkit-font-smoothing:antialiased; }
+main { max-width:1040px; margin:0 auto; padding:56px 24px 72px; }
+h1 { font-size:clamp(34px,6vw,52px); line-height:1.08; letter-spacing:-.025em; margin:0 0 14px; }
+h2 { font-size:24px; line-height:1.25; letter-spacing:-.012em; margin:0 0 6px; }
+h3 { font-size:16px; margin:30px 0 4px; }
+p { margin:0 0 12px; max-width:72ch; }
+a { color:var(--accent); }
+.standfirst { font-size:19px; color:var(--muted); max-width:62ch; }
+.facts { display:flex; flex-wrap:wrap; gap:6px 22px; padding:0; margin:20px 0 0; list-style:none;
+  font-size:14px; color:var(--muted); }
+.facts b { color:var(--ink); font-weight:600; }
+.kpis { display:grid; grid-template-columns:repeat(3,1fr); margin:36px 0 0; background:var(--card);
+  border:1px solid var(--line); border-radius:14px; overflow:hidden; gap:1px; }
+.kpi { padding:20px 22px; box-shadow:0 0 0 1px var(--line); }
+.kpi .lbl { font-size:13px; color:var(--muted); }
+.kpi .val { font-size:32px; font-weight:650; letter-spacing:-.02em; line-height:1.25;
+  font-variant-numeric:tabular-nums; }
+.kpi .sub { font-size:13px; color:var(--muted); }
+section { background:var(--card); border:1px solid var(--line); border-radius:14px;
+  padding:28px 30px; margin-top:20px; }
+.lead { color:var(--muted); }
+.caveat { border-left:3px solid var(--accent); }
+.note { font-size:13px; color:var(--muted); margin-top:10px; }
+.table-wrap { overflow-x:auto; margin:10px 0; }
+table { border-collapse:collapse; width:100%; font-size:14px; font-variant-numeric:tabular-nums; }
+th,td { padding:9px 10px; text-align:right; border-bottom:1px solid var(--line); white-space:nowrap; }
+th { font-weight:600; color:var(--muted); font-size:13px; }
+th:first-child,td:first-child { text-align:left; }
+tbody tr:last-child td { border-bottom:0; }
+table.focal td:nth-child(2) { font-weight:650; }
+table.heat td { text-align:center; padding:7px 4px; border:2px solid var(--card); border-radius:6px;
+  font-size:13px; }
+table.heat th { text-align:center; border:0; padding:4px; }
+.pos { color:#1757ac; } .neg { color:var(--neg); }
+details { margin-top:8px; } summary { cursor:pointer; font-size:14px; color:var(--accent); }
+.method dt { font-weight:650; margin-top:14px; } .method dd { margin:2px 0 0; max-width:76ch; }
+footer { margin-top:28px; font-size:13px; color:var(--muted); }
+@media (max-width:720px) { main { padding:32px 14px 48px; } .kpis { grid-template-columns:1fr 1fr; }
+  .kpi { padding:14px; } .kpi .val { font-size:25px; } section { padding:20px 16px; } }
+</style>
+<style>img { display:block; width:100%; height:auto; border-radius:10px; margin-top:16px; }</style>
+</head><body><main>
+<header><h1>Research dashboard</h1>
+<p class="standfirst">A private Streamlit app on top of the point-in-time databases. Each panel answers one
+question about a company, the market, risk or the health of the data.</p>
+<ul class="facts"><li>Screenshots from <b>December 2026</b></li><li><a href="https://github.com/TheQuantFather/quant-systematic-equity">About the project</a></li>
+<li><a href="core_active_backtest.html">Core Active backtest</a></li></ul></header>
+<section><h2>Company returns</h2><p class="lead">How has a stock done against its closest peers? Each company is compared with its in-house industry and sub-industry as well as the index, over every horizon.</p><a href="../assets/dashboard/company-returns.png"><img src="../assets/dashboard/company-returns.png" alt="Microsoft one-year return against its industry, sub-industry and the S&amp;P 500, with a table of returns by horizon" loading="lazy"></a></section>
+<section><h2>Company financials</h2><p class="lead">Trailing-twelve-month figures built from the filings themselves. Quarters are separated out of year-to-date reports first, so each point is a true four-quarter sum.</p><a href="../assets/dashboard/company-financials.png"><img src="../assets/dashboard/company-financials.png" alt="Microsoft trailing-twelve-month revenue, gross profit, operating income and net income by quarter" loading="lazy"></a></section>
+<section><h2>Portfolio optimiser</h2><p class="lead">Where does the portfolio differ from its benchmark? Sector over- and underweights after a solve, against the ±2% band the optimiser must respect. This is an illustrative run for 31 December 2025, not a live portfolio.</p><a href="../assets/dashboard/portfolio-optimiser.png"><img src="../assets/dashboard/portfolio-optimiser.png" alt="Bar chart of active sector weights, from Financials at +2.0% to Utilities at -1.8%, inside a shaded band of plus or minus 2%" loading="lazy"></a></section>
+<section><h2>Market leadership</h2><p class="lead">Who is leading: large or small, growth or value, cyclical or defensive? Ratios make a change of leadership visible before it shows in the index.</p><a href="../assets/dashboard/market-leadership.png"><img src="../assets/dashboard/market-leadership.png" alt="Line charts of US index performance and leadership ratios since January 2024" loading="lazy"></a></section>
+<section><h2>Snapshot coverage</h2><p class="lead">Is this date safe to use? Every snapshot must have the same companies in factors, models and risk. Gaps are flagged rather than hidden: two are visible here.</p><a href="../assets/dashboard/snapshot-coverage.png"><img src="../assets/dashboard/snapshot-coverage.png" alt="Table of snapshot dates with company counts for factors, models and risk, and a synced or gap status" loading="lazy"></a></section>
+<footer>Select an image to see it full size. Model scores, live portfolios and trading pages are left out
+on purpose. For research and illustration only; not investment advice.</footer>
+</main></body></html>

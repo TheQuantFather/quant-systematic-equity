@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/TheQuantFather/quant-systematic-equity/actions/workflows/ci.yml/badge.svg)](https://github.com/TheQuantFather/quant-systematic-equity/actions/workflows/ci.yml)&nbsp;![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)&nbsp;![CVXPY](https://img.shields.io/badge/optimiser-CVXPY-1f6feb)&nbsp;![SQLite](https://img.shields.io/badge/storage-SQLite-003B57?logo=sqlite&logoColor=white)
 
-An end-to-end systematic equity process for US large caps (Russell 1000), built from scratch in Python. It starts with raw SEC filings and finishes with optimised, tradeable portfolios. Along the way it covers point-in-time fundamentals, a security master, 30+ factors aggregated into research models, a Barra-style risk model, a CVXPY optimiser, a walk-forward backtester and a Streamlit research dashboard.
+An end-to-end systematic equity process for US large caps (Russell 1000), built from scratch in Python. It starts with raw SEC filings and finishes with optimised, tradeable portfolios. Along the way it covers point-in-time fundamentals, a security master, 40+ factors aggregated into research models, a Barra-style risk model, a CVXPY optimiser, a walk-forward backtester and a Streamlit research dashboard.
 
-The work lives in a private repository (~70k lines of Python, 640+ tests). This repo is a **showcase**: it gives the overview, sample output and a few representative modules. Those modules are reference code: they import the private data and identity layers, so they don't run on their own.
+The work lives in a private repository (~119k lines of Python, 2,300+ tests). This repo is a **showcase**: it gives the overview, sample output and a few representative modules. Those modules are reference code: they import the private data and identity layers, so they don't run on their own. Some are earlier snapshots of files that have since moved on privately (see the [code tour](#code-tour)).
 
 ---
 
@@ -12,8 +12,9 @@ The work lives in a private repository (~70k lines of Python, 640+ tests). This 
 
 | | |
 |---|---|
-| **[Core Active — strategy backtest](https://thequantfather.github.io/quant-systematic-equity/reports/core_active_strict_backtest.html)** *(work in progress)* | The benchmark-relative strategy being taken live: about 50 names, a 3% tracking-error budget and ±2pp stock/sector/industry active bands against a capped Russell 1000 benchmark. Point-in-time walk-forward with monthly rebalances. *Placeholder: the linked page is an earlier run of the Strict variant; the official Core Active backtest is in progress.* |
-| **[AI Industrials — thematic research](https://thequantfather.github.io/quant-systematic-equity/reports/ai_industrials_theme.html)** *(placeholder)* | An example of **AI-assisted research on top of the platform.** A Claude Code workflow queries the platform's point-in-time signals, risk exposures and fundamentals for a basket, then adds a sourced bull/bear narrative. More pieces to follow. |
+| **[Core Active — strategy backtest](https://thequantfather.github.io/quant-systematic-equity/reports/core_active_backtest.html)** | A benchmark-relative US large-cap strategy: 3% tracking-error limit and ±2pp stock, sector and industry bands against a capped Russell 1000. Monthly walk-forward on point-in-time data since October 2021, with factor and sector attribution, a risk-forecast check, cost and bootstrap tests, and a plain statement of what the numbers can't tell you. |
+| **[Research dashboard — screenshots](https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html)** | Five views from the private Streamlit app: company returns and financials, optimiser sector bets, market leadership and data health. |
+| **[AI Industrials — thematic research](https://thequantfather.github.io/quant-systematic-equity/reports/ai_industrials_theme.html)** *(May 2026)* | An example of **AI-assisted research on top of the platform.** A Claude Code workflow queries the platform's point-in-time signals, risk exposures and fundamentals for a basket, then adds a sourced bull/bear narrative. |
 
 ---
 
@@ -36,7 +37,7 @@ flowchart LR
         RET["Returns"]
     end
     subgraph RES["Research"]
-        FAC["30+ factors"]
+        FAC["40+ factors"]
         MOD["11 research models"]
         ALPHA["Alpha composite"]
     end
@@ -159,7 +160,7 @@ flowchart LR
 
 ## Signals, risk and portfolio construction
 
-**Factors (30+)** are computed per stock per snapshot, cross-sectionally winsorised and z-scored, and stored unsigned. Direction is applied only when models are scored.
+**Factors (40+)** are computed per stock per snapshot, cross-sectionally winsorised and z-scored, and stored unsigned. Direction is applied only when models are scored.
 
 | Family | Examples |
 |---|---|
@@ -170,23 +171,28 @@ flowchart LR
 | Short interest | days to cover, short-volume ratio |
 | Sector-native | banks: NIM, efficiency ratio, credit cost, tangible book; REITs: FFO measures |
 
-**Models.** Factors are blended into 11 research models: Profitability, Balance Sheet Quality, Value, Growth, Momentum, Size, Low Volatility, Liquidity, Short Interest, Long- and Short-term Reversal. A name with thin factor coverage is shrunk towards neutral rather than scored on a partial slice. An **Alpha** composite combines the models plus stock-level factor momentum.
+**Models.** Factors are blended into 11 research models: Profitability, Balance Sheet Quality, Value, Growth, Momentum, Size, Low Volatility, Liquidity, Short Interest, Long- and Short-term Reversal. A name with thin factor coverage is shrunk towards neutral rather than scored on a partial slice. A score that partly restates another is neutralised first: short interest is measured net of size and liquidity. An **Alpha** composite combines the models plus stock-level factor momentum.
 
-**Barra risk model.** **Σ = X F X′ + Δ**, with K = 38 factors: market, 25 in-house industry groups, beta, and the base models as style factors. It uses a daily constrained √mcap-WLS regression, two-half-life EWMA covariance with Newey–West, spectral flooring, and a volatility-regime adjustment on both F and Δ. See [docs/RISK_MODEL.md](docs/RISK_MODEL.md).
+**Barra risk model.** **Σ = X F X′ + Δ**, with K = 38 factors: market, 25 in-house industry groups, beta, and the base models as style factors. It uses a daily constrained √mcap-WLS regression that counts an issuer once however many share classes it lists, two-half-life EWMA covariance with Newey–West, spectral flooring, and a volatility-regime adjustment on both F and Δ. See [docs/RISK_MODEL.md](docs/RISK_MODEL.md).
 
 **Optimiser.** CVXPY, config-driven:
 - **Objectives:** maximise alpha (benchmark-relative, with an optional risk-aversion term), maximum Sharpe (Charnes–Cooper) or minimum variance.
 - **Constraints:** tracking-error and portfolio-volatility caps; stock, sector, industry and issuer limits; cardinality and minimum holding size (MOSEK mixed-integer); market-neutral long/short.
+- **Keeping it solvable:** limiting the number of names makes the problem mixed-integer. [docs/OPTIMIZER.md](docs/OPTIMIZER.md) explains in plain English how the formulation keeps it tractable, and what is given up.
+
+**Attribution.** Active return is explained two ways, by risk-model factor and by sector (Brinson-Fachler), linked so the parts add up exactly to the compounded result, with anything unexplained shown.
 
 ---
 
 ## Code tour
 
+`create_barra.py` and `create_models.py` match the current private code. The others are snapshots from 1 November 2026.
+
 | File | What to look at |
 |---|---|
-| [`pipeline/create_barra.py`](pipeline/create_barra.py) | Factor risk model: constrained cross-sectional regression, EWMA/Newey–West covariance, VRA, stock factor momentum |
+| [`pipeline/create_barra.py`](pipeline/create_barra.py) | Factor risk model: constrained cross-sectional regression with issuer-level weights, EWMA/Newey–West covariance, VRA, stock factor momentum |
 | [`pipeline/create_factors.py`](pipeline/create_factors.py) | Point-in-time factor construction: YTD → Q4 derivation, LTM guards, growth trend slopes, sector-native factors |
-| [`pipeline/create_models.py`](pipeline/create_models.py) | Factor-to-model aggregation, coverage shrinkage, composite assembly |
+| [`pipeline/create_models.py`](pipeline/create_models.py) | Factor-to-model aggregation, coverage shrinkage, score neutralisation, weights dated by when they took effect |
 | [`optimize_portfolio.py`](optimize_portfolio.py) | CVXPY formulations: stacked-factor risk, tracking-error and cardinality constraints, long/short |
 | [`backtest.py`](backtest.py) | Point-in-time walk-forward engine: holding periods, corporate-action-aware returns |
 | [`tests/test_factor_math.py`](tests/test_factor_math.py) | A sample of the test suite: Q4 derivation, YTD decomposition, z-score edge cases |
@@ -203,7 +209,11 @@ A Streamlit dashboard sits on top of the databases:
 - data-quality monitoring;
 - macro signals.
 
-Every panel is built to answer one question about data health, research or portfolio state. *Screenshots to follow.*
+Every panel is built to answer one question about data health, research or portfolio state.
+
+<a href="https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html"><img src="assets/dashboard/company-returns.png" width="49%" alt="Company returns against industry, sub-industry and index"></a> <a href="https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html"><img src="assets/dashboard/portfolio-optimiser.png" width="49%" alt="Optimiser sector bets against the benchmark, inside a 2% band"></a>
+
+[More screenshots](https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html)
 
 ---
 

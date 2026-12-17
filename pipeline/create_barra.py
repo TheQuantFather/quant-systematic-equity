@@ -10,7 +10,7 @@ Factor structure  [market | sectors | beta | models]:
   Beta (1):          beta_60d — rolling 60-day market beta (computed daily from
                      returns.db vs the PIT R1000 market proxy).
   Models (N):        The base models tagged barra_risk_factor=TRUE in
-                     models_reference.csv (e.g. Profitability, Value, Growth,
+                     the models reference (e.g. Profitability, Value, Growth,
                      Momentum, Size, Low Vol, Liquidity, LT/ST Reversal), in
                      barra_order. Exposures = models.db cross-sectional z-scores
                      (direction-applied), with Barra-style orthogonalisation per
@@ -65,6 +65,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from pipeline import references
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from classification.register import UNCLASSIFIED, BusinessLabels
@@ -77,7 +79,6 @@ from config import (
     HL_IDIO,
     MIN_STOCKS,
     MODELS_DB,
-    MODELS_REF,
     NW_LAGS,
     RETURNS_DB,
     RISK_DB,
@@ -105,7 +106,7 @@ PIT_MEMBERSHIP_INDEXES = ("russell_1000", "sp500")
 # Barra factor layout
 # ---------------------------------------------------------------------------
 # Single source of truth: utils.get_barra_layout() reads the Barra risk-factor
-# tags from models_reference.csv (barra_risk_factor / barra_order /
+# tags from the models reference (barra_risk_factor / barra_order /
 # barra_ortho_against). Layout: [market | sectors | beta | models].
 _LAYOUT = get_barra_layout()
 FACTOR_NAMES = _LAYOUT["factor_names"]  # ordered K-length id vector
@@ -132,7 +133,7 @@ LMC_FACTOR_ID = "LMC11234"
 # Factor-momentum analysis signal (ANALYSIS-ONLY — see
 # _compute_and_save_factor_momentum). Written to models.db as FM_MODEL_ID; it is
 # NOT a Barra risk factor and NOT an ALP001 leg, so it never touches the K-factor
-# risk model or portfolio construction. Its models_reference.csv row is tagged
+# risk model or portfolio construction. Its the models reference row is tagged
 # barra_risk_factor=False and Factors=EXTERNAL (create_models skips it).
 FM_MODEL_ID = "FMOM001"
 FM_EXCLUDE = {"MOM001"}  # drop stock momentum to avoid double-count
@@ -186,6 +187,7 @@ def _load_returns_wide() -> pd.DataFrame:
 
 
 _MKTCAP_KEY = "__mktcap__"  # reserved per-isin key carrying raw market cap
+_ISSUER_KEY = "__issuer__"  # reserved per-isin key: the SID's issuer (security_master)
 
 
 def _load_factor_snapshots() -> dict:
@@ -197,7 +199,8 @@ def _load_factor_snapshots() -> dict:
     Models tagged with ``barra_ortho_against`` are residualised on their target
     model within each snapshot and re-standardised (Barra-style orthogonalisation,
     e.g. Liquidity ⊥ Size). Raw market cap (from the LMC factor in factors.db)
-    is carried separately for the √mktcap WLS weights and sector constraint.
+    is carried separately for the √mktcap WLS weights and sector constraint, with
+    the SID's issuer so an issuer listed in several share classes is weighted once.
     """
     placeholders = ",".join("?" * len(MODEL_IDS))
     with get_db(MODELS_DB) as conn:
@@ -213,35 +216,79 @@ def _load_factor_snapshots() -> dict:
             conn,
             params=[LMC_FACTOR_ID],
         )
+        blanked = pd.DataFrame(columns=["data_date", "sid"])
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='factor_corporate_actions'"
+        ).fetchone():
+            blanked = pd.read_sql_query(
+                "SELECT data_date,sid FROM factor_corporate_actions WHERE "
+                "instr(reason,'sec_acquisition')>0 OR index_cap_flag=1",
+                conn,
+            )
 
-    # Orthogonalisation rules from the layout: {model_id: target_model_id}.
-    ortho = {mid: tgt for mid, _, tgt in MODEL_FACTORS if tgt}
-
+    with get_db(UNIVERSE_DB, read_only=True) as conn:
+        issuer_of = dict(conn.execute("SELECT security_id, issuer_id FROM security_master"))
+    ortho = {mid: target for mid, _, target in MODEL_FACTORS if target}
+    caps = {
+        str(day): dict(zip(frame.security_id, frame.factor_value))
+        for day, frame in cap.dropna(subset="factor_value").groupby("data_date")
+    }
+    withhold = blanked.groupby("data_date")["sid"].agg(list).to_dict()
+    model_groups = {str(day): frame for day, frame in mdf.groupby("data_date")}
+    size_models = {mid for mid, name, _ in MODEL_FACTORS if name == "Size"}
+    last_good: dict[int, tuple[float, dict[str, float]]] = {}
+    missing_prior = 0
     snapshots: dict = {}
-    for date_str, grp in mdf.groupby("data_date"):
-        wide = grp.pivot(index="security_id", columns="model_id", values="model_value_z")
-        # Residualise each ortho'd model on its target, then re-standardise.
-        for mid, tgt in ortho.items():
-            if mid in wide.columns and tgt in wide.columns:
-                pair = wide[[mid, tgt]].dropna()
-                if len(pair) > 30:
-                    x = pair[tgt].values
-                    beta = np.cov(x, pair[mid].values, ddof=0)[0, 1] / np.var(x)
-                    resid = pair[mid].values - beta * x
-                    sd = resid.std(ddof=0)
-                    if sd > 0:
-                        wide.loc[pair.index, mid] = (resid - resid.mean()) / sd
-        by_isin: dict = {}
-        for isin, row in wide.iterrows():
-            by_isin[isin] = {mid: float(v) for mid, v in row.items() if pd.notna(v)}
-        snapshots[str(date_str)] = by_isin
+    for day in sorted(model_groups.keys() | caps.keys() | withhold.keys()):
+        group = model_groups.get(day)
+        wide = (
+            group.pivot(index="security_id", columns="model_id", values="model_value_z")
+            if group is not None
+            else pd.DataFrame()
+        )
+        effective_caps = dict(caps.get(day, {}))
+        for sid, value in effective_caps.items():
+            size = {
+                mid: float(wide.at[sid, mid])
+                for mid in size_models
+                if sid in wide.index and mid in wide.columns and pd.notna(wide.at[sid, mid])
+            }
+            last_good[sid] = (float(value), size)
+        # Supply the carried size before residualising Liquidity and any other
+        # model that uses Size. Only the risk matrix uses these carried values.
+        for sid in withhold.get(day, ()):
+            previous = last_good.get(sid)
+            if previous is None:
+                missing_prior += 1
+                continue
+            effective_caps[sid], size = previous
+            for mid, value in size.items():
+                wide.at[sid, mid] = value
 
-    # Attach raw market cap per (date, isin) for weights / sector constraint.
-    for date_str, grp in cap.groupby("data_date"):
-        by_isin = snapshots.setdefault(str(date_str), {})
-        for isin, val in zip(grp["security_id"], grp["factor_value"]):
-            if pd.notna(val):
-                by_isin.setdefault(isin, {})[_MKTCAP_KEY] = float(val)
+        for mid, target in ortho.items():
+            if mid in wide.columns and target in wide.columns:
+                pair = wide[[mid, target]].dropna()
+                if len(pair) > 30:
+                    x = pair[target].values
+                    y = pair[mid].values
+                    beta = np.cov(x, y, ddof=0)[0, 1] / np.var(x)
+                    residual = y - beta * x
+                    sd = residual.std(ddof=0)
+                    if sd > 0:
+                        wide.loc[pair.index, mid] = (residual - residual.mean()) / sd
+
+        snapshot = {
+            sid: {mid: float(v) for mid, v in row.items() if pd.notna(v)}
+            for sid, row in wide.iterrows()
+        }
+        for sid, value in effective_caps.items():
+            entry = snapshot.setdefault(sid, {})
+            entry[_MKTCAP_KEY] = float(value)
+            if sid in issuer_of:
+                entry[_ISSUER_KEY] = issuer_of[sid]
+        snapshots[day] = snapshot
+    if missing_prior:
+        log.warning("%d cap exclusions have no earlier cap for Barra", missing_prior)
     return snapshots
 
 
@@ -429,6 +476,9 @@ def _build_day_exposure(
         anchor the factor return estimates).
       • Cap-per-sector accumulates mktcap by GICS sector → used to build the
         cap-weighted sum-to-zero constraint Σ_s w_s f_sec_s = 0.
+      • LMC is the issuer's cap on every listed share class (size and yields use it
+        per SID); the issuer's √cap weight and its sector cap are split evenly across
+        its SIDs in the day's regression, so each issuer counts once.
     """
     _require_sector_coverage("exposure matrix", set(isins), isin_sector)
     N = len(isins)
@@ -438,6 +488,14 @@ def _build_day_exposure(
 
     # Market intercept (every stock loads 1.0)
     X[:, MARKET_IDX] = 1.0
+
+    # SIDs per issuer among those with a cap today (an issuer's classes share its cap).
+    siblings: dict = {}
+    for isin in isins:
+        fv = factor_snap.get(isin, {})
+        lmc = fv.get(_MKTCAP_KEY)
+        if lmc is not None and np.isfinite(lmc) and fv.get(_ISSUER_KEY) is not None:
+            siblings[fv[_ISSUER_KEY]] = siblings.get(fv[_ISSUER_KEY], 0) + 1
 
     for i, isin in enumerate(isins):
         sector = isin_sector.get(isin)
@@ -463,8 +521,11 @@ def _build_day_exposure(
         # sector sum-to-zero constraint (cap-weighted Barra convention).
         lmc_raw = fvals.get(_MKTCAP_KEY)
         if lmc_raw is not None and np.isfinite(lmc_raw):
-            cap = float(np.exp(lmc_raw))
-            weights[i] = np.sqrt(cap)
+            # An issuer's √cap weight and cap are split across its listed classes, so
+            # the issuer's total regression weight is that of a single-class issuer.
+            n_classes = siblings.get(fvals.get(_ISSUER_KEY), 1)
+            cap = float(np.exp(lmc_raw)) / n_classes
+            weights[i] = np.sqrt(cap * n_classes) / n_classes
             if sector in _SECTOR_IDX:
                 cap_per_sector[_SECTOR_IDX[sector]] += cap
 
@@ -895,7 +956,9 @@ def _build_and_save_snapshot(
             ["snapshot_date", "sid", "factor_id", "exposure"],
             exp_rows,
         )
-
+    references.record_provenance(
+        conn, "barra", references.ReferenceStore().resolve_weight_sets([snap_date_str])
+    )
     conn.commit()
 
     log.info(
@@ -1062,16 +1125,18 @@ def _rebuild_alpha_with_fm(snapshot_dates: list[str]) -> None:
     """
     if not snapshot_dates:
         return
-    ref = pd.read_csv(MODELS_REF)
-    legs = ref[ref["ModelID"] == ALPHA_COMPOSITE_ID]
-    weights = {str(f): float(w) for f, w in zip(legs["Factors"], legs["Weights"])}
-    if not weights:
-        log.warning(
-            "No %s legs in models_reference.csv — alpha rebuild skipped.", ALPHA_COMPOSITE_ID
-        )
-        return
-    total_w = sum(weights.values())
-    base_legs = [m for m in weights if m != FM_MODEL_ID]
+    store = references.ReferenceStore()
+    weight_sets = store.resolve_weight_sets(snapshot_dates)
+    weights_by_set = {}
+    for weight_set in set(weight_sets.values()):
+        legs = store.weights_for(snapshot_dates[0], weight_set_id=weight_set)
+        legs = legs[legs["ModelID"] == ALPHA_COMPOSITE_ID]
+        weights_by_set[weight_set] = dict(zip(legs["Factors"], legs["Weights"].astype(float)))
+    fm_used = any(FM_MODEL_ID in w for w in weights_by_set.values())
+    # FM_SCALE_REF is read even when it is not a leg: it only scales the FM leg.
+    base_legs = sorted(
+        {m for w in weights_by_set.values() for m in w if m != FM_MODEL_ID} | {FM_SCALE_REF}
+    )
     log.info(
         "Finalising %s composite (incl %s leg) for %d snapshot(s)...",
         ALPHA_COMPOSITE_ID,
@@ -1082,6 +1147,13 @@ def _rebuild_alpha_with_fm(snapshot_dates: list[str]) -> None:
     ph_dates = ",".join("?" * len(snapshot_dates))
     with get_db(MODELS_DB) as conn:
         ensure_analytical_schema(conn, "models")
+        built = references.read_provenance(conn, "models")
+        mixed = [d for d in snapshot_dates if d in built and built[d][1] != weight_sets[d]]
+        if mixed:
+            raise ValueError(
+                f"base models for {mixed[:5]} were built with other weight sets; "
+                "rerun create_models for these dates first"
+            )
         ph_base = ",".join("?" * len(base_legs))
         base = pd.read_sql_query(
             f"SELECT data_date, model_id, sid AS security_id, model_value FROM models "
@@ -1096,7 +1168,7 @@ def _rebuild_alpha_with_fm(snapshot_dates: list[str]) -> None:
         base = base[np.isfinite(base["model_value"])]
 
         allrows = base[["data_date", "model_id", "security_id", "model_value"]]
-        if FM_MODEL_ID in weights:
+        if fm_used:
             fm = pd.read_sql_query(
                 f"SELECT data_date, sid AS security_id, model_value_z FROM models "
                 f"WHERE model_id = ? AND data_date IN ({ph_dates}) "
@@ -1125,9 +1197,10 @@ def _rebuild_alpha_with_fm(snapshot_dates: list[str]) -> None:
                 fm = fm[np.isfinite(fm["model_value"])]
                 allrows = pd.concat([allrows, fm], ignore_index=True)
 
-        w = pd.Series(weights)
         out_rows: list[tuple] = []
         for d, g in allrows.groupby("data_date"):
+            weights = weights_by_set[weight_sets[d]]
+            w, total_w = pd.Series(weights), sum(weights.values())
             wide = g.pivot_table(
                 index="security_id", columns="model_id", values="model_value", aggfunc="first"
             )
@@ -1175,6 +1248,7 @@ def _rebuild_alpha_with_fm(snapshot_dates: list[str]) -> None:
             ],
             out_rows,
         )
+        references.record_provenance(conn, "alpha", {d: weight_sets[d] for d in dates_written})
         conn.commit()
     log.info(
         "  %s %s rows written across %d snapshot(s).",
@@ -1200,7 +1274,14 @@ def _require_single_layout(snapshot_dates: list[str]) -> None:
         stored = conn.execute(
             "SELECT snapshot_date, factor_names FROM factor_covariance"
         ).fetchall()
-    stale = sorted(d for d, names in stored if json.loads(names) != FACTOR_NAMES)
+        built = references.read_provenance(conn, "barra")
+    layout = references.barra_layout_key()
+    keys = {r: references.barra_layout_key(r) for r in {r for r, _ in built.values()}}
+    stale = sorted(
+        d
+        for d, names in stored
+        if json.loads(names) != FACTOR_NAMES or (d in built and keys[built[d][0]] != layout)
+    )
     left = [d for d in stale if d not in set(snapshot_dates)]
     if left:
         raise ValueError(
@@ -1365,6 +1446,7 @@ if __name__ == "__main__":
         "existing risk.db for all Barra snapshots, without rebuilding the risk model.",
     )
     args = parser.parse_args()
+    references.pin_run()
 
     if args.fm_only:
         with get_db(RISK_DB) as rconn:
