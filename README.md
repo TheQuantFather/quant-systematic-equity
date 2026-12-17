@@ -32,7 +32,7 @@ The code lives in a private repository (~119k lines of Python, 2,300+ tests). Th
 | **[Research dashboard — screenshots](https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html)** | Five views from the private Streamlit app: company returns and financials, optimiser sector bets, market leadership and data health. |
 | **[AI sub-themes — momentum vs valuation](https://thequantfather.github.io/quant-systematic-equity/reports/ai_themes_compare.html)** *(October 2026)* | Four baskets within the AI trade (semiconductors, AI industrials, AI power, cybersecurity) compared on the platform's momentum, value and quality scores, returns, risk and crowding, with a sourced written read. |
 | **[AI Industrials — thematic research](https://thequantfather.github.io/quant-systematic-equity/reports/ai_industrials_theme.html)** *(May 2026)* | One basket in depth. A Claude Code workflow queries the platform's point-in-time signals, risk exposures and fundamentals for a basket, then adds a sourced bull/bear narrative. |
-| **[Research note — macro risk overlay](docs/RESEARCH_NOTES.md#macro-risk-overlay-tested-and-rejected-november-2026)** | Would adding rates, oil and other macro factors improve the risk model's forecasts? Tested and rejected: no gain for realistic portfolios. Includes a look-ahead problem found in monthly macro data. |
+| **[Research note — macro risk overlay](https://thequantfather.github.io/quant-systematic-equity/reports/macro_risk_overlay.html)** *(November 2026)* | Would adding rates, oil and other macro factors improve the risk model's forecasts? Tested and rejected: no gain for realistic portfolios. Includes a look-ahead problem found in monthly macro data. |
 
 ---
 
