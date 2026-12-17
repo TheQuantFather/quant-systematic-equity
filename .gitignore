@@ -102,7 +102,7 @@ tests/test_broker_module.py
 # ── Generated single-name reports (from /single-name) ────────────────────────
 reports/
 
-# ── License files (MOSEK kept at ~/mosek/mosek.lic, not in source control) ──
+# ── License files (MOSEK licence kept outside the repo) ──
 *.lic
 
 # ── Scratch / working notes (private — never publish) ──

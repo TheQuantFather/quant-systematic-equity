@@ -1,10 +1,26 @@
 # Systematic Equity Investment Framework
 
-[![CI](https://github.com/TheQuantFather/quant-systematic-equity/actions/workflows/ci.yml/badge.svg)](https://github.com/TheQuantFather/quant-systematic-equity/actions/workflows/ci.yml)&nbsp;![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)&nbsp;![CVXPY](https://img.shields.io/badge/optimiser-CVXPY-1f6feb)&nbsp;![SQLite](https://img.shields.io/badge/storage-SQLite-003B57?logo=sqlite&logoColor=white)
+[![Lint and format](https://img.shields.io/github/actions/workflow/status/TheQuantFather/quant-systematic-equity/ci.yml?branch=main&label=lint%20%26%20format)](https://github.com/TheQuantFather/quant-systematic-equity/actions/workflows/ci.yml)&nbsp;![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)&nbsp;![CVXPY](https://img.shields.io/badge/optimiser-CVXPY-1f6feb)&nbsp;![SQLite](https://img.shields.io/badge/storage-SQLite-003B57?logo=sqlite&logoColor=white)
 
-An end-to-end systematic equity process for US large caps (Russell 1000), built from scratch in Python. It starts with raw SEC filings and finishes with optimised, tradeable portfolios. Along the way it covers point-in-time fundamentals, a security master, 40+ factors aggregated into research models, a Barra-style risk model, a CVXPY optimiser, a walk-forward backtester and a Streamlit research dashboard.
+A personal research project: a complete system for choosing and managing a portfolio of large US stocks by data and rules rather than judgement calls. It is written in Python and runs from raw company filings to a finished, tradeable portfolio.
 
-The work lives in a private repository (~119k lines of Python, 2,300+ tests). This repo is a **showcase**: it gives the overview, sample output and a few representative modules. Those modules are reference code: they import the private data and identity layers, so they don't run on their own. Some are earlier snapshots of files that have since moved on privately (see the [code tour](#code-tour)).
+**What it does**
+- Reads company accounts straight from SEC filings and keeps each figure as it was known on each past date.
+- Scores about 1,000 large US stocks (the Russell 1000) on 40+ measures, such as profitability, value, growth and momentum, and combines them into 11 research models.
+- Measures risk with a factor risk model: how stocks tend to move together through the market, their industry and their style.
+- Builds portfolios with an optimiser that balances expected return against risk within set limits, and tests them month by month on past data.
+- Shows the results in a research dashboard.
+
+**Key design choices, and why**
+- **Only what was known at the time.** Prices, filings, index membership and risk estimates carry the date they became public, so a backtest sees only what was known then. Most of the work goes here, because getting it wrong is the usual reason a backtest looks better than reality. The research settings themselves were chosen with hindsight, and the backtest says so.
+- **One permanent ID per security.** Tickers and ISINs change over the years; an internal ID does not, so price and accounts histories never break.
+- **Research settings as data, not code.** Factors, models and their weights live in versioned reference data, and every weight change is dated, so each research change is recorded and reviewable.
+- **A fixed build order.** Signals that depend on the risk model are built after it, never inside it, so nothing feeds on itself.
+- **Simple storage.** Each stage writes its own SQLite database and reads only from earlier stages.
+
+**How it was built.** One person built it. I set the design, research questions and data rules; much of the code was written with AI coding assistants (mainly Claude Code) under that direction, and every change goes through tests and review.
+
+The code lives in a private repository (~119k lines of Python, 2,300+ tests). This repository is a **showcase**: an overview, sample output and a few reference modules. Those modules import the private data layers, so they don't run on their own, and some are earlier snapshots (see the [code tour](#code-tour)).
 
 ---
 
@@ -12,9 +28,11 @@ The work lives in a private repository (~119k lines of Python, 2,300+ tests). Th
 
 | | |
 |---|---|
-| **[Core Active — strategy backtest](https://thequantfather.github.io/quant-systematic-equity/reports/core_active_backtest.html)** | A benchmark-relative US large-cap strategy: 3% tracking-error limit and ±2pp stock, sector and industry bands against a capped Russell 1000. Monthly walk-forward on point-in-time data since October 2021, with factor and sector attribution, a risk-forecast check, cost and bootstrap tests, and a plain statement of what the numbers can't tell you. |
+| **[Core Active — strategy backtest](https://thequantfather.github.io/quant-systematic-equity/reports/core_active_backtest.html)** | A benchmark-relative US large-cap strategy: 3% tracking-error limit and ±2pp stock, sector and industry bands against a capped Russell 1000. Monthly walk-forward on point-in-time data since October 2021, with factor and sector attribution, a risk-forecast check, cost and bootstrap tests, and a plain statement of what the numbers can't tell you. Simulated: today's model settings are applied to the whole period, so expect live results to be weaker. |
 | **[Research dashboard — screenshots](https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html)** | Five views from the private Streamlit app: company returns and financials, optimiser sector bets, market leadership and data health. |
-| **[AI Industrials — thematic research](https://thequantfather.github.io/quant-systematic-equity/reports/ai_industrials_theme.html)** *(May 2026)* | An example of **AI-assisted research on top of the platform.** A Claude Code workflow queries the platform's point-in-time signals, risk exposures and fundamentals for a basket, then adds a sourced bull/bear narrative. |
+| **[AI sub-themes — momentum vs valuation](https://thequantfather.github.io/quant-systematic-equity/reports/ai_themes_compare.html)** *(October 2026)* | Four baskets within the AI trade (semiconductors, AI industrials, AI power, cybersecurity) compared on the platform's momentum, value and quality scores, returns, risk and crowding, with a sourced written read. |
+| **[AI Industrials — thematic research](https://thequantfather.github.io/quant-systematic-equity/reports/ai_industrials_theme.html)** *(May 2026)* | One basket in depth. A Claude Code workflow queries the platform's point-in-time signals, risk exposures and fundamentals for a basket, then adds a sourced bull/bear narrative. |
+| **[Research note — macro risk overlay](docs/RESEARCH_NOTES.md#macro-risk-overlay-tested-and-rejected-november-2026)** | Would adding rates, oil and other macro factors improve the risk model's forecasts? Tested and rejected: no gain for realistic portfolios. Includes a look-ahead problem found in monthly macro data. |
 
 ---
 
@@ -66,8 +84,6 @@ flowchart LR
 ---
 
 ## Engineering highlights
-
-Most of the effort goes into getting the data *exactly as it was known on each historical date*. If that's wrong, a backtest looks better than it would have been in real time.
 
 ### 1. Point-in-time fundamentals from raw filings
 
@@ -150,6 +166,25 @@ flowchart LR
     A & COV --> OPT["optimiser"]
 ```
 
+### 6. A safe way for AI assistants to use the data (MCP server)
+
+**Problem.** An AI assistant with raw database access writes SQL that looks right but breaks the rules above. It joins on tickers, uses today's industry label for a past date, or reads a filing before it was published. It could also change data by accident.
+
+**Approach.** A small server built on MCP (Model Context Protocol, the standard way AI assistants such as Claude connect to tools and data) gives assistants read-only access to the research databases.
+- **Tools that follow the data rules.** An assistant can look up a security (it lists candidates and never guesses when a name is ambiguous), then get its attributes, factor scores, risk exposures and returns *as of a date*. These tools reuse the platform's own point-in-time readers, so the assistant can't get the dating wrong.
+- **SQL with guard rails for open questions.** Every column's meaning, units and point-in-time rule sit alongside the schema, and the design docs can be read section by section.
+- **Read-only, enforced in layers.** Connections open read-only, and an SQLite authoriser rejects anything that isn't a read. Each call has a time limit and row and size caps, so one careless query can't flood the conversation.
+
+The thematic research pages in the showcase are built this way: Claude Code asks the server for each basket's signals, risk and fundamentals, then writes the narrative.
+
+```mermaid
+flowchart LR
+    AI["AI assistant<br/>(e.g. Claude Code)"] --> MCP["MCP server<br/>read-only, time-limited"]
+    MCP --> SEM["point-in-time tools<br/>security · scores · risk · returns"]
+    MCP --> SQL["guarded SQL<br/>+ column meanings"]
+    SEM & SQL --> DB["research databases"]
+```
+
 **Other guards:**
 - Market caps stay consistent through stock splits: point-in-time share counts are restated onto the price basis.
 - A rebranded ticker is re-resolved, but only after the new symbol is shown to print live quotes.
@@ -208,8 +243,6 @@ A Streamlit dashboard sits on top of the databases:
 - the portfolio optimiser and risk explorer;
 - data-quality monitoring;
 - macro signals.
-
-Every panel is built to answer one question about data health, research or portfolio state.
 
 <a href="https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html"><img src="assets/dashboard/company-returns.png" width="49%" alt="Company returns against industry, sub-industry and index"></a> <a href="https://thequantfather.github.io/quant-systematic-equity/reports/dashboard.html"><img src="assets/dashboard/portfolio-optimiser.png" width="49%" alt="Optimiser sector bets against the benchmark, inside a 2% band"></a>
 
